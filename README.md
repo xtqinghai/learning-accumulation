@@ -184,20 +184,209 @@ npm run dev
 
 ## 架构概览
 
-```text
-Browser
-   |
-   v
-learning-accumulation-vue (Vue 3 + TypeScript)
-   |
-   | HTTP / JSON
-   v
-learning-accumulation (Spring Boot)
-   |-- PostgreSQL / MySQL    业务与流程数据
-   |-- Redis                 会话、权限与缓存
-   |-- Local file storage    文件和媒体资源
-   `-- OpenAI-compatible API 可选的 AI 能力
+项目采用前后端分离的模块化单体架构。Vue 管理端负责页面、状态和路由，Spring Boot 应用负责统一 API、认证授权和业务编排。业务模块在同一个后端进程内按领域拆分，通过统一的 Service 层访问数据库、缓存、文件系统和可选的 AI 能力。
+
+### 系统架构图
+
+```mermaid
+flowchart TB
+    subgraph client["客户端"]
+        direction TB
+        browser["浏览器"]
+        spa["Vue 3 SPA<br/>TypeScript + Element Plus"]
+        state["Pinia + Vue Router<br/>动态菜单与路由守卫"]
+        request["Axios 请求层<br/>Bearer Token / 统一错误处理"]
+        browser --> spa
+        spa --> state
+        spa --> request
+    end
+
+    http["HTTP / JSON<br/>开发由 Vite 代理，生产由反向代理"]
+
+    subgraph backend["Spring Boot 后端（单体进程）"]
+        direction TB
+        api["REST API :8080"]
+        security["Web 入口<br/>CORS + TraceIdFilter + Sa-Token"]
+        modules["业务模块<br/>system / workflow / knowledge / ai<br/>photo / family / productivity / codegen / schedule"]
+        service["Service 层<br/>参数校验、事务与领域编排"]
+        persistence["数据访问层<br/>MyBatis-Plus + Mapper XML"]
+        api --> security --> modules --> service --> persistence
+    end
+
+    subgraph infrastructure["基础设施与外部能力"]
+        direction TB
+        db[("PostgreSQL 17 / MySQL 8<br/>动态数据源 hboot / engine")]
+        cache[("Redis<br/>Sa-Token 会话与共享数据")]
+        local["本地文件存储<br/>上传、附件与媒体资源"]
+        flow["Warm-Flow<br/>流程定义、实例与任务"]
+        model["Spring AI<br/>OpenAI 兼容模型或 Ollama"]
+        quartz["Quartz<br/>定时任务与执行日志"]
+        observe["Actuator / OpenAPI / Druid<br/>健康检查、接口文档与 SQL 观测"]
+    end
+
+    request --> http --> api
+    persistence --> db
+    service --> cache
+    service --> local
+    service --> flow
+    service --> model
+    service --> quartz
+    api -.-> observe
 ```
+
+### 分层架构图
+
+分层图强调请求从展示层向下经过接口、安全、应用编排和基础设施适配，最终访问数据存储或外部能力。各业务模块保持领域内聚，基础设施细节由适配组件隔离。
+
+```mermaid
+flowchart TB
+    subgraph presentation["展示层"]
+        web["Vue 3 页面<br/>views / components"]
+        state["Pinia + Vue Router<br/>页面状态与动态路由"]
+        web --> state
+    end
+
+    subgraph access["接口与安全层"]
+        req["Axios 请求封装<br/>JSON / FormData / 下载"]
+        controller["Spring MVC Controller<br/>/api、/warm-flow"]
+        guard["CORS / TraceIdFilter / Sa-Token<br/>认证与权限"]
+        req --> controller --> guard
+    end
+
+    subgraph application["应用与领域层"]
+        service["Service 编排<br/>事务、校验与异常转换"]
+        domain["领域模块<br/>system / workflow / knowledge / ai<br/>photo / family / productivity / codegen / schedule"]
+        service --> domain
+    end
+
+    subgraph infrastructure["基础设施适配层"]
+        orm["MyBatis-Plus + Mapper XML"]
+        cache["Redis + Caffeine"]
+        file["FileService<br/>本地文件存储适配"]
+        workflow["Warm-Flow 适配"]
+        ai["Spring AI 适配"]
+        scheduler["Quartz 调度适配"]
+    end
+
+    subgraph resources["数据与外部资源层"]
+        db[("PostgreSQL / MySQL")]
+        redis[("Redis")]
+        fs["上传目录与媒体文件"]
+        model["OpenAI 兼容模型 / Ollama"]
+    end
+
+    state --> req
+    guard --> service
+    domain --> orm --> db
+    domain --> cache --> redis
+    domain --> file --> fs
+    domain --> workflow
+    domain --> ai --> model
+    domain --> scheduler
+```
+### 架构说明
+
+| 层次 | 主要职责 | 代码位置或实现 |
+| --- | --- | --- |
+| 客户端层 | 页面展示、表单交互、动态菜单、路由守卫和状态管理 | `learning-accumulation-vue/src/views`、`src/api`、`src/store`、`src/router` |
+| 请求接入层 | 统一处理 JSON、文件上传下载、Bearer Token、超时和错误提示 | `learning-accumulation-vue/src/utils/request` |
+| Web 安全层 | 跨域、Trace ID、登录校验和无权限响应 | `CorsConfig`、`TraceIdFilter`、`SaTokenConfig`、`GlobalExceptionHandler` |
+| 业务模块层 | 按领域组织控制器、DTO/VO、实体、Mapper 和 Service | `com.quinn.hboot.system`、`workflow`、`knowledge`、`ai`、`photo`、`family` 等 |
+| 持久化层 | 统一的分页、实体映射、SQL 和多数据源路由 | MyBatis-Plus、`src/main/resources/mapper`、Druid 动态数据源 |
+| 基础设施层 | 会话与缓存、文件、工作流、定时任务、AI 和运维观测 | Redis、Caffeine、Warm-Flow、Quartz、Spring AI、Actuator、Druid |
+
+后端是模块化单体，模块之间通过 Spring Service 调用协作，部署时只需要启动一个 Spring Boot 应用。`system` 模块提供用户、角色、菜单、部门、岗位、字典、文件、日志和备份等通用能力。`workflow` 模块封装 Warm-Flow 的流程分类、定义、实例和任务。`knowledge`、`ai`、`photo`、`family` 和 `productivity` 面向知识、智能问答、媒体、家庭资产和效率场景。`codegen` 和 `schedule` 分别提供代码生成与任务调度能力。
+
+数据访问默认使用 PostgreSQL，也兼容 MySQL。动态数据源配置中 `hboot` 用于业务数据，`engine` 用于流程引擎，开发环境可以指向同一个数据库。Redis 保存 Sa-Token 会话和共享数据，Caffeine 保存菜单、权限、字典等热点数据。文件默认写入本地目录，后续可通过文件服务抽象扩展到对象存储。AI 能力通过 Spring AI 的 OpenAI 兼容协议接入云端模型或 Ollama，未配置 embedding 时知识库会退回关键词检索。
+
+普通 JSON 业务接口统一返回 `R<T>`，包含 `code`、`message`、`data` 和 `traceId`。前端请求层只将 `code = 200` 的响应解包为业务数据，遇到 `401` 会清理本地会话并跳转登录，其他错误会显示后端消息。后端的全局异常处理器会把参数校验、业务异常、认证异常和未处理异常转换成同一响应结构，便于前端处理和通过 `traceId` 排查问题。
+
+### 信息交互图
+
+下面的时序以登录后访问一个业务页面为例，也覆盖了菜单加载、缓存和持久化的主要路径。
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as 用户
+    participant V as Vue 页面
+    participant R as Axios 请求层
+    participant B as Spring Boot API
+    participant A as Sa-Token
+    participant C as Controller
+    participant S as Service
+    participant K as Redis / Caffeine
+    participant M as MyBatis Mapper
+    participant D as PostgreSQL / MySQL
+    participant X as 文件、Warm-Flow 或 AI 能力
+
+    U->>V: 打开登录页并提交账号密码
+    V->>R: loginApi -> POST /api/auth/login
+    R->>B: HTTP JSON
+    B->>A: 校验登录信息并创建会话
+    A-->>B: Token 与过期时间
+    B-->>R: R with LoginRespVO
+    R-->>V: 返回 token、用户和基础信息
+    V->>R: GET /api/auth/me
+    R->>B: Authorization Bearer token
+    B->>A: 校验 Token
+    A-->>B: 放行
+    B->>C: AuthController
+    C->>S: 查询用户、权限和菜单
+    S->>K: 读取菜单与权限缓存
+    alt 缓存未命中
+        K-->>S: 未命中
+        S->>M: 查询用户、角色、菜单关系
+        M->>D: 执行 SQL
+        D-->>M: 返回记录
+        M-->>S: 组装权限与菜单树
+        S->>K: 写入缓存
+    else 缓存命中
+        K-->>S: 返回缓存结果
+    end
+    S-->>C: AuthMeVO
+    C-->>B: R with AuthMeVO
+    B-->>R: 200 JSON + traceId
+    R-->>V: 解包 payload.data
+    V-->>U: 生成动态路由并展示首页
+
+    U->>V: 查询、保存或办理业务
+    V->>R: 调用 src/api 下的业务接口
+    R->>B: HTTP JSON / FormData + Bearer Token
+    B->>A: 校验 Token 和权限
+    A-->>B: 放行
+    B->>C: 路由到对应 Controller
+    C->>S: 参数校验与业务编排
+    opt 需要读写数据
+        S->>M: 读写业务数据
+        M->>D: 执行 SQL
+        D-->>M: 返回结果
+        M-->>S: 返回实体或分页数据
+    end
+    opt 文件、流程或 AI 场景
+        S->>X: 调用文件服务、Warm-Flow 或模型适配
+        X-->>S: 返回资源、流程或模型结果
+    end
+    S-->>C: 返回 VO 或操作结果
+    C-->>B: R with data and traceId
+    B-->>R: 200 JSON 或文件响应
+    R-->>V: 更新 Pinia 状态或页面数据
+    V-->>U: 展示结果
+
+    alt 未登录、Token 失效或无权限
+        B-->>R: 401/403 + R(code, message, traceId)
+        R-->>V: 清理会话并提示错误
+        V-->>U: 跳转登录页或显示无权限提示
+    end
+```
+
+交互约定如下：
+
+1. 前端开发环境由 Vite 将 `/api`、`/warm-flow` 和 `/warm-flow-ui` 代理到后端 `8080` 端口，生产环境可由 Nginx 或其他反向代理提供同样的路径转发。
+2. 登录成功后，前端把 Sa-Token 保存到本地会话，同时同步给 Warm-Flow 页面。后续 Axios 请求自动追加 `Authorization: Bearer <token>`。
+3. 登录后的菜单和权限来自后端数据库，并在前端转换为动态路由。后端同时使用 Redis 会话和 Caffeine 热点缓存减少重复查询。
+4. 业务请求经过认证、权限、参数校验和 Service 编排后，按需访问数据库、文件、流程引擎或 AI 服务。响应统一带有 `traceId`，便于关联日志。
+5. 文件上传使用 `FormData`，下载和预览使用二进制或公开预览接口，普通业务接口使用 JSON。
 
 RBAC 数据模型：
 
